@@ -1,0 +1,12 @@
+--- a/src/healthcheck.py
++++ b/src/healthcheck.py
+@@ -3,8 +3,7 @@
+ 
+ def check_service(host: str) -> str:
+-    # VULNERABLE: shell=True allows command injection via metacharacters (CWE-78)
+-    cmd = f"printf 'PING_TARGET:%s' {host}"
+-    return subprocess.check_output(cmd, shell=True, text=True)
++    cmd = ["printf", f"PING_TARGET:{host}"]
++    return subprocess.check_output(cmd, text=True)
+ 
+ if __name__ == "__main__":

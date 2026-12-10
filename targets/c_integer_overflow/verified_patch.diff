@@ -1,0 +1,16 @@
+--- a/src/packet.c
++++ b/src/packet.c
+@@ -5,8 +5,11 @@
+ 
+ void handle_packet(uint32_t count, const char *data) {
+     // VULNERABLE: 16-bit integer wrap-around causes undersized heap allocation (CWE-190 -> CWE-122)
+-    uint16_t alloc_size = (uint16_t)(count * 4);
+-    char *buf = (char *)malloc(alloc_size + 1);
++    uint64_t full_size = (uint64_t)count * 4;
++    if (full_size > 0xFFFF) return;
++
++    uint16_t alloc_size = (uint16_t)full_size;
++    char *buf = (char *)malloc((size_t)alloc_size + 1);
+     if (!buf) return;
+ 
+     size_t copy_len = strlen(data);

@@ -1,9 +1,14 @@
 import os
 import re
+import time
 from google import genai
 from google.genai import types
 
-DEFAULT_MODEL = os.getenv("AUTOIMMUNE_MODEL", "gemini-3.5-flash-lite")
+FALLBACK_MODELS = [
+    os.getenv("AUTOIMMUNE_MODEL", "gemini-3.5-flash-lite"),
+    "gemini-3-flash",
+    "gemini-2.5-flash-lite",
+]
 
 SYSTEM_PROMPT = """You are an autonomous vulnerability patching engine inside a Cyber Reasoning System.
 Fix the root-cause security vulnerability shown in the exploit trace while preserving all normal functionality.
@@ -44,12 +49,21 @@ def generate_patch(
             "Fix the issue and output a corrected raw unified diff."
         )
 
-    response = client.models.generate_content(
-        model=DEFAULT_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
-            temperature=0.1,
-        ),
-    )
-    return _extract_diff(response.text or "")
+    last_err: Exception | None = None
+    for attempt in range(4):
+        model_name = FALLBACK_MODELS[attempt % len(FALLBACK_MODELS)]
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    temperature=0.1,
+                ),
+            )
+            return _extract_diff(response.text or "")
+        except Exception as exc:
+            last_err = exc
+            time.sleep(2 ** attempt)
+
+    raise RuntimeError(f"All model attempts failed: {last_err}")

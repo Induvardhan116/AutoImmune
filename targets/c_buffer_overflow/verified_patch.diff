@@ -5,7 +5,7 @@
      char path[64];
 -    // VULNERABLE: unbounded copy into fixed 64-byte stack buffer (CWE-121)
 -    strcpy(path, input);
-+    // Use snprintf to prevent buffer overflow and handle potential overlap securely
++    // Fixed: bounded copy to prevent stack buffer overflow (CWE-121)
 +    snprintf(path, sizeof(path), "%s", input);
      printf("PARSED_PATH: %s\n", path);
  }
