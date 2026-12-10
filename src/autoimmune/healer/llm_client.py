@@ -3,20 +3,25 @@ import re
 from google import genai
 from google.genai import types
 
-DEFAULT_MODEL = os.getenv("AUTOIMMUNE_MODEL", "gemini-2.5-flash")
+DEFAULT_MODEL = os.getenv("AUTOIMMUNE_MODEL", "gemini-3.5-flash-lite")
 
 SYSTEM_PROMPT = """You are an autonomous vulnerability patching engine inside a Cyber Reasoning System.
-Your job is to fix the root-cause security vulnerability shown in the sanitizer crash trace while preserving all normal functionality.
+Fix the root-cause security vulnerability shown in the sanitizer crash trace while preserving all normal functionality.
 
 STRICT RULES:
-1. Return ONLY a valid unified git diff patch for the exact relative file path provided (using `--- a/...` and `+++ b/...`).
-2. Keep the patch minimal - do not delete existing features or change expected output formatting for valid inputs.
-3. Do not include explanations or prose outside the diff."""
+1. Return ONLY a raw unified git diff for the exact relative file path provided (`--- a/...` and `+++ b/...`).
+2. Do NOT wrap the output in markdown code fences (no ```).
+3. Keep the patch minimal and preserve expected output formatting for valid inputs."""
 
 
-def _strip_fences(text: str) -> str:
-    match = re.search(r"```(?:diff|patch)?\s*\n(.*?)```", text, re.DOTALL)
-    return match.group(1).strip() + "\n" if match else text.strip() + "\n"
+def _extract_diff(text: str) -> str:
+    cleaned = re.sub(r"^```[a-zA-Z]*\s*$", "", text.strip(), flags=re.MULTILINE).strip()
+    lines = cleaned.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("--- "):
+            cleaned = "\n".join(lines[i:]).strip()
+            break
+    return cleaned + "\n"
 
 
 def generate_patch(
@@ -35,7 +40,7 @@ def generate_patch(
     if feedback:
         prompt += (
             f"\nPrevious patch attempt failed verification with:\n```\n{feedback}\n```\n"
-            "Fix the issue and output a corrected unified diff."
+            "Fix the issue and output a corrected raw unified diff."
         )
 
     response = client.models.generate_content(
@@ -46,4 +51,4 @@ def generate_patch(
             temperature=0.1,
         ),
     )
-    return _strip_fences(response.text or "")
+    return _extract_diff(response.text or "")

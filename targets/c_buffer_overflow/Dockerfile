@@ -1,6 +1,6 @@
 FROM debian:bookworm-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends clang && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y clang libclang-rt-14-dev && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY src/parser.c /app/src/parser.c

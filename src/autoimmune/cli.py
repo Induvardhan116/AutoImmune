@@ -40,6 +40,9 @@ def run_phase1(target_path: str = "targets/c_buffer_overflow", max_retries: int 
 
     console.print(Panel.fit("[bold red]Stage 1: Reproducing Exploit (PoV) in Isolated Sandbox[/]"))
     baseline = verify_target(target_dir, "autoimmune-target:vulnerable")
+    if not baseline.compiled:
+        console.print(f"[bold red]Baseline build failed:[/]\n{baseline.error_summary}")
+        return
     if baseline.pov_fixed:
         console.print("[yellow]Target did not crash on PoV. Check target setup.[/]")
         return
