@@ -6,12 +6,12 @@ from google.genai import types
 DEFAULT_MODEL = os.getenv("AUTOIMMUNE_MODEL", "gemini-3.5-flash-lite")
 
 SYSTEM_PROMPT = """You are an autonomous vulnerability patching engine inside a Cyber Reasoning System.
-Fix the root-cause security vulnerability shown in the sanitizer crash trace while preserving all normal functionality.
+Fix the root-cause security vulnerability shown in the exploit trace while preserving all normal functionality.
 
 STRICT RULES:
 1. Return ONLY a raw unified git diff for the exact relative file path provided (`--- a/...` and `+++ b/...`).
 2. Do NOT wrap the output in markdown code fences (no ```).
-3. Keep the patch minimal and preserve expected output formatting for valid inputs."""
+3. Keep the patch minimal and preserve expected output formatting for all valid inputs."""
 
 
 def _extract_diff(text: str) -> str:
@@ -27,15 +27,16 @@ def _extract_diff(text: str) -> str:
 def generate_patch(
     rel_file_path: str,
     source_code: str,
-    crash_trace: str,
+    exploit_trace: str,
+    language: str = "c",
     feedback: str = "",
 ) -> str:
     client = genai.Client()
 
     prompt = (
-        f"Target file: {rel_file_path}\n\n"
-        f"Current source code:\n```c\n{source_code}\n```\n\n"
-        f"Captured AddressSanitizer crash trace:\n```\n{crash_trace}\n```\n"
+        f"Target file: {rel_file_path} (language: {language})\n\n"
+        f"Current source code:\n```{language}\n{source_code}\n```\n\n"
+        f"Captured exploit/sanitizer trace:\n```\n{exploit_trace}\n```\n"
     )
     if feedback:
         prompt += (

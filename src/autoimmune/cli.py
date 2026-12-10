@@ -1,5 +1,7 @@
+from dataclasses import dataclass
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -7,9 +9,19 @@ from rich.console import Console
 from rich.panel import Panel
 
 from autoimmune.healer.llm_client import generate_patch
-from autoimmune.verifier.sandbox_runner import verify_target
+from autoimmune.verifier.sandbox_runner import load_manifest, verify_target
 
 console = Console()
+
+
+@dataclass
+class HealOutcome:
+    target_name: str
+    cwe: str
+    healed: bool
+    attempts: int
+    elapsed_sec: float
+    diff_text: str
 
 
 def apply_diff_in_temp(target_dir: Path, diff_text: str) -> tuple[bool, Path, str]:
@@ -32,57 +44,62 @@ def apply_diff_in_temp(target_dir: Path, diff_text: str) -> tuple[bool, Path, st
     return True, work_dir, ""
 
 
-def run_phase1(target_path: str = "targets/c_buffer_overflow", max_retries: int = 3) -> None:
+def heal_target(target_path: str, max_retries: int = 3, save_patch: bool = True) -> HealOutcome:
     start = time.perf_counter()
     target_dir = Path(target_path).resolve()
-    rel_src = "src/parser.c"
+    manifest = load_manifest(target_dir)
+    rel_src = manifest["source_file"]
+    language = manifest.get("language", "c")
     source_code = (target_dir / rel_src).read_text(encoding="utf-8")
 
-    console.print(Panel.fit("[bold red]Stage 1: Reproducing Exploit (PoV) in Isolated Sandbox[/]"))
-    baseline = verify_target(target_dir, "autoimmune-target:vulnerable")
+    console.print(Panel.fit(f"[bold red]Target: {manifest['name']} ({manifest['cwe']}) — Reproducing PoV[/]"))
+    baseline = verify_target(target_dir, f"autoimmune-{target_dir.name}:vuln")
     if not baseline.compiled:
         console.print(f"[bold red]Baseline build failed:[/]\n{baseline.error_summary}")
-        return
+        return HealOutcome(manifest["name"], manifest["cwe"], False, 0, time.perf_counter() - start, "")
     if baseline.pov_fixed:
-        console.print("[yellow]Target did not crash on PoV. Check target setup.[/]")
-        return
+        console.print("[yellow]Target did not trigger exploit on PoV. Check target setup.[/]")
+        return HealOutcome(manifest["name"], manifest["cwe"], False, 0, time.perf_counter() - start, "")
 
-    console.print("[red]Exploit confirmed! AddressSanitizer stack-buffer-overflow captured.[/]")
+    console.print(f"[red]Exploit confirmed ({manifest['cwe']})! Trace captured.[/]")
     feedback = ""
 
     for attempt in range(1, max_retries + 1):
-        console.print(f"\n[bold cyan]Attempt {attempt}/{max_retries}: Synthesizing minimal patch...[/]")
-        diff_text = generate_patch(rel_src, source_code, baseline.crash_output, feedback)
+        console.print(f"[bold cyan]Attempt {attempt}/{max_retries}: Synthesizing minimal patch...[/]")
+        diff_text = generate_patch(rel_src, source_code, baseline.exploit_output, language, feedback)
 
         applied, work_dir, apply_err = apply_diff_in_temp(target_dir, diff_text)
         if not applied:
-            console.print(f"[yellow]Patch rejected by git apply:[/] {apply_err}")
+            console.print(f"[yellow]Patch rejected by git apply:[/] {apply_err.strip()}")
             feedback = apply_err
             shutil.rmtree(work_dir.parent, ignore_errors=True)
             continue
 
-        console.print("[cyan]Running Deterministic Proof Gate (compile + PoV replay + functional tests)...[/]")
-        result = verify_target(work_dir, f"autoimmune-target:patched-{attempt}")
+        console.print("[cyan]Running Deterministic Proof Gate (build + PoV replay + functional tests)...[/]")
+        result = verify_target(work_dir, f"autoimmune-{target_dir.name}:patch-{attempt}")
         shutil.rmtree(work_dir.parent, ignore_errors=True)
 
         if result.compiled and result.pov_fixed and result.tests_passed:
             elapsed = time.perf_counter() - start
-            out_patch = target_dir / "verified_patch.diff"
-            out_patch.write_text(diff_text, encoding="utf-8")
+            if save_patch:
+                out_patch = target_dir / "verified_patch.diff"
+                out_patch.write_text(diff_text, encoding="utf-8")
             console.print(
                 Panel.fit(
-                    f"[bold green]IMMUNITY ACQUIRED in {elapsed:.1f}s (Attempt {attempt})[/]\n"
-                    f"Saved verified patch -> {out_patch}\n\n{diff_text}",
+                    f"[bold green]IMMUNITY ACQUIRED in {elapsed:.1f}s (Attempt {attempt})[/]\n\n{diff_text}",
                     border_style="green",
                 )
             )
-            return
+            return HealOutcome(manifest["name"], manifest["cwe"], True, attempt, elapsed, diff_text)
 
-        console.print(f"[yellow]Proof Gate rejected candidate patch:[/] {result.error_summary[:300]}")
+        console.print(f"[yellow]Proof Gate rejected candidate patch:[/] {result.error_summary[:240]}")
         feedback = result.error_summary
 
+    elapsed = time.perf_counter() - start
     console.print("[bold red]Failed to synthesize a verified patch within retry budget.[/]")
+    return HealOutcome(manifest["name"], manifest["cwe"], False, max_retries, elapsed, "")
 
 
 if __name__ == "__main__":
-    run_phase1()
+    target = sys.argv[1] if len(sys.argv) > 1 else "targets/c_buffer_overflow"
+    heal_target(target)
