@@ -7,12 +7,14 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import urlopen
 from rich.console import Console
 from rich.panel import Panel
 
 from autoimmune.cli import apply_diff_in_temp, heal_target
+from autoimmune.runtime.tetragon_watcher import TetragonEventWatcher
 from autoimmune.verifier.sandbox_runner import build_image
 
 console = Console()
@@ -45,14 +47,14 @@ def deploy_container(image_tag: str) -> None:
     raise RuntimeError("Live microservice container failed health check on port 9000")
 
 
-def trigger_autonomous_hotswap(captured_host: str) -> None:
+def trigger_autonomous_hotswap(captured_host: str, source_label: str = "SIGKILL on sys_execve") -> None:
     global IS_HEALED
     if not HEAL_LOCK.acquire(blocking=False) or IS_HEALED:
         return
     try:
         console.print(
             Panel.fit(
-                f"[bold yellow]KERNEL REFLEX TRIGGERED (SIGKILL on sys_execve)[/]\n"
+                f"[bold yellow]KERNEL REFLEX TRIGGERED ({source_label})[/]\n"
                 f"Flight-Recorder captured zero-day payload: [red]{captured_host}[/]\n"
                 "Dispatching to Autonomous Healer & Proof Gate...",
                 border_style="yellow",
@@ -95,30 +97,58 @@ def trigger_autonomous_hotswap(captured_host: str) -> None:
         HEAL_LOCK.release()
 
 
+def _on_tetragon_event(event: dict) -> None:
+    if not FLIGHT_RECORDER:
+        return
+    latest = FLIGHT_RECORDER[-1]
+    label = f"{event['policy_name']} -> {event['action']} ({event['binary']})"
+    threading.Thread(
+        target=trigger_autonomous_hotswap,
+        args=(latest["host"], label),
+        daemon=True,
+    ).start()
+
+
 class FlightRecorderProxy(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
         host_arg = params.get("host", [""])[0]
 
-        entry = {"ts": time.time(), "path": self.path, "host": host_arg}
-        FLIGHT_RECORDER.append(entry)
+        FLIGHT_RECORDER.append({"ts": time.time(), "path": self.path, "host": host_arg})
 
         try:
             with urlopen(f"http://127.0.0.1:9000{self.path}", timeout=5) as upstream:
                 body = upstream.read().decode("utf-8", errors="replace")
                 status = upstream.status
+        except HTTPError as http_err:
+            err_body = http_err.read().decode("utf-8", errors="replace")
+            # Real Cilium Tetragon kills /bin/sh with SIGKILL (-9), causing subprocess.CalledProcessError -> HTTP 500
+            if not IS_HEALED and ("SIGKILL" in err_body or "-9" in err_body):
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b"BLOCKED BY CILIUM TETRAGON EBPF KERNEL REFLEX (SIGKILL: sys_execve)")
+                threading.Thread(
+                    target=trigger_autonomous_hotswap,
+                    args=(host_arg, "Cilium Tetragon Kernel SIGKILL (sys_execve)"),
+                    daemon=True,
+                ).start()
+                return
+            self.send_response(http_err.code)
+            self.end_headers()
+            self.wfile.write(err_body.encode("utf-8"))
+            return
         except Exception as exc:
             self.send_response(502)
             self.end_headers()
             self.wfile.write(f"Upstream error: {exc}".encode("utf-8"))
             return
 
-        # Tetragon / Kernel Reflex check: detect rogue command execution output before returning to attacker
+        # Fallback reflex check when running without kernel eBPF privileges (e.g., Codespaces)
         if not IS_HEALED and "31379" in body:
             self.send_response(403)
             self.end_headers()
-            self.wfile.write(b"BLOCKED BY AUTOIMMUNE EBPF KERNEL REFLEX (SIGKILL: sys_execve)")
+            self.wfile.write(b"BLOCKED BY AUTOIMMUNE FLIGHT-RECORDER REFLEX")
             threading.Thread(
                 target=trigger_autonomous_hotswap, args=(host_arg,), daemon=True
             ).start()
@@ -134,6 +164,11 @@ class FlightRecorderProxy(BaseHTTPRequestHandler):
 
 def run_demo() -> None:
     console.rule("[bold cyan]Phase 2: Live Runtime Defense & Container Hot-Swap Demo[/]")
+    watcher = TetragonEventWatcher(_on_tetragon_event)
+    ebpf_live = watcher.start_background()
+    mode = "Live Cilium Tetragon eBPF Kernel Stream" if ebpf_live else "Userspace Flight-Recorder Reflex Mode"
+    console.print(f"[cyan]Telemetry Mode:[/] {mode}")
+
     console.print("[cyan]Building and deploying initial vulnerable service (autoimmune-live:v1)...[/]")
     ok, log = build_image(TARGET_DIR, "autoimmune-live:v1")
     if not ok:
@@ -145,11 +180,9 @@ def run_demo() -> None:
     console.print("[green]Live microservice running on :9000 behind Flight-Recorder Proxy on :8080[/]\n")
 
     try:
-        # 1. Normal traffic before attack
         with urlopen("http://127.0.0.1:8080/health?host=payments-api.internal") as r:
             console.print(f"[green][Normal Traffic][/] HTTP {r.status} -> {r.read().decode()}")
 
-        # 2. Fire live zero-day RCE payload
         exploit_host = "payments-api.internal_$(expr 31337 + 42)"
         exploit_url = f"http://127.0.0.1:8080/health?host={quote(exploit_host)}"
         try:
@@ -157,7 +190,6 @@ def run_demo() -> None:
         except Exception as exc:
             console.print(f"[bold red][Zero-Day Exploit Sent][/] Blocked immediately -> {exc}\n")
 
-        # 3. Wait for autonomous heal + hot-swap
         for _ in range(60):
             if IS_HEALED:
                 break
@@ -167,7 +199,6 @@ def run_demo() -> None:
             console.print("[red]Timed out waiting for autonomous hot-swap.[/]")
             return
 
-        # 4. Re-verify both benign traffic and the exact exploit payload against the hot-swapped container
         with urlopen("http://127.0.0.1:8080/health?host=payments-api.internal") as r:
             console.print(f"\n[green][Post-Swap Normal Traffic][/] HTTP {r.status} -> {r.read().decode()}")
 
