@@ -1,0 +1,20 @@
+{
+  "name": "C Stack Buffer Overflow",
+  "cwe": "CWE-121",
+  "language": "c",
+  "source_file": "src/parser.c",
+  "pov": {
+    "char": "A",
+    "count": 256
+  },
+  "exploit_check": {
+    "fail_on_crash_signal": true,
+    "fail_on_nonzero_rc": false,
+    "stderr_substrings": ["AddressSanitizer"],
+    "stdout_substrings": []
+  },
+  "functional_tests": [
+    {"input": "GET /api/health", "expected_stdout": "PARSED_PATH: GET /api/health", "expected_rc": 0},
+    {"input": "/users/42/profile", "expected_stdout": "PARSED_PATH: /users/42/profile", "expected_rc": 0}
+  ]
+}

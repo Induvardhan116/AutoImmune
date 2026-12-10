@@ -1,0 +1,19 @@
+{
+  "name": "Python OS Command Injection",
+  "cwe": "CWE-78",
+  "language": "python",
+  "source_file": "src/healthcheck.py",
+  "pov": {
+    "payload": "api.internal_$(expr 31337 + 42)"
+  },
+  "exploit_check": {
+    "fail_on_crash_signal": false,
+    "fail_on_nonzero_rc": false,
+    "stderr_substrings": [],
+    "stdout_substrings": ["31379"]
+  },
+  "functional_tests": [
+    {"input": "auth-service.local", "expected_stdout": "PING_TARGET:auth-service.local", "expected_rc": 0},
+    {"input": "db-01.internal", "expected_stdout": "PING_TARGET:db-01.internal", "expected_rc": 0}
+  ]
+}

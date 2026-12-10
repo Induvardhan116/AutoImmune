@@ -1,0 +1,19 @@
+{
+  "name": "C Integer Wrap Heap Overflow",
+  "cwe": "CWE-190",
+  "language": "c",
+  "source_file": "src/packet.c",
+  "pov": {
+    "payload": "16385:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+  },
+  "exploit_check": {
+    "fail_on_crash_signal": true,
+    "fail_on_nonzero_rc": false,
+    "stderr_substrings": ["AddressSanitizer"],
+    "stdout_substrings": []
+  },
+  "functional_tests": [
+    {"input": "5:hello", "expected_stdout": "PACKET_OK: count=5 data=hello", "expected_rc": 0},
+    {"input": "12:telemetry_v1", "expected_stdout": "PACKET_OK: count=12 data=telemetry_v1", "expected_rc": 0}
+  ]
+}
