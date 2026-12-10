@@ -1,0 +1,11 @@
+--- a/src/parser.c
++++ b/src/parser.c
+@@ -4,8 +4,8 @@
+ void parse_request(const char *input) {
+     char path[64];
+-    // VULNERABLE: unbounded copy into fixed 64-byte stack buffer (CWE-121)
+-    strcpy(path, input);
++    // Use snprintf to prevent buffer overflow and handle potential overlap securely
++    snprintf(path, sizeof(path), "%s", input);
+     printf("PARSED_PATH: %s\n", path);
+ }
