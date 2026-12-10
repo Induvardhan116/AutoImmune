@@ -1,0 +1,12 @@
+--- a/src/app.py
++++ b/src/app.py
+@@ -7,8 +7,7 @@
+ 
+ def run_ping_check(host: str) -> str:
+-    # VULNERABLE: shell=True allows OS command injection via HTTP query parameter (CWE-78)
+-    cmd = f"printf 'SERVICE_OK:%s' {host}"
+-    return subprocess.check_output(cmd, shell=True, text=True)
++    return f"SERVICE_OK:{host}"
+ 
+ 
+ class Handler(BaseHTTPRequestHandler):

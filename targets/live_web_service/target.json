@@ -1,0 +1,29 @@
+{
+  "name": "Live HTTP Health Microservice",
+  "cwe": "CWE-78",
+  "language": "python",
+  "source_file": "src/app.py",
+  "pov": {
+    "payload": "payments-api.internal_$(expr 31337 + 42)"
+  },
+  "exploit_check": {
+    "fail_on_crash_signal": false,
+    "fail_on_nonzero_rc": false,
+    "stderr_substrings": [],
+    "stdout_substrings": [
+      "31379"
+    ]
+  },
+  "functional_tests": [
+    {
+      "input": "payments-api.internal",
+      "expected_stdout": "SERVICE_OK:payments-api.internal",
+      "expected_rc": 0
+    },
+    {
+      "input": "auth-node-02.local",
+      "expected_stdout": "SERVICE_OK:auth-node-02.local",
+      "expected_rc": 0
+    }
+  ]
+}

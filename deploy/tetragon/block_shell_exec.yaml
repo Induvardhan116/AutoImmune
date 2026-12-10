@@ -1,0 +1,23 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: autoimmune-block-rogue-execve
+spec:
+  kprobes:
+    - call: "sys_execve"
+      syscall: true
+      args:
+        - index: 0
+          type: "string"
+      selectors:
+        - matchBinaries:
+            - operator: "In"
+              values:
+                - "/bin/sh"
+                - "/bin/bash"
+                - "/usr/bin/dash"
+                - "/usr/bin/expr"
+                - "/usr/bin/curl"
+                - "/usr/bin/nc"
+          matchActions:
+            - action: Sigkill
