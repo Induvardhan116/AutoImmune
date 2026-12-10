@@ -2,7 +2,8 @@
   "name": "AutoImmune Phase 1",
   "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
   "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/sshd:1": {}
   },
   "postCreateCommand": "sudo apt-get update && sudo apt-get install -y clang git patch && pip install -e .",
   "customizations": {
