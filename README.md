@@ -1,14 +1,14 @@
 # AutoImmune
-## Phase 2: Live Runtime Defense & Zero-Downtime Container Hot-Swap
+## Phase 2: Live Runtime Defense & Container Hot-Swap
 
-AutoImmune pairs eBPF kernel enforcement and a Flight-Recorder HTTP proxy with an LLM-driven autonomous healer and Deterministic Proof Gate. When a zero-day exploit hits a running container, AutoImmune blocks execution immediately, synthesizes and verifies a source-level patch, and hot-swaps a hardened container image without dropping service availability.
+AutoImmune pairs eBPF kernel enforcement and a Flight-Recorder HTTP proxy with an LLM-driven autonomous healer and Deterministic Proof Gate. When a zero-day exploit hits a running container, AutoImmune blocks execution immediately, synthesizes and verifies a source-level patch, and hot-swaps a hardened container image on `:9000`.
 
 ### Closed-Loop Defense Architecture
 
 1. **Kernel & Edge Containment (`deploy/tetragon/`, `src/autoimmune/runtime/`):** Cilium Tetragon eBPF `TracingPolicies` (`block_shell_exec.yaml` and `block_secret_access.yaml`) monitor `sys_execve` and sensitive file paths at the kernel level, while the Flight-Recorder proxy (`:8080`) inspects and records live HTTP traffic fronting the microservice (`:9000`).
 2. **Exploit Capture & PoV Reproduction:** Malicious payloads (such as CWE-78 OS command injection) are blocked (`HTTP 403`) and dispatched to the Autonomous Healer, which reproduces the Proof-of-Vulnerability (PoV) trace against an isolated target replica.
 3. **Autonomous Patch Synthesis & Deterministic Proof Gate:** Gemini synthesizes a minimal source diff (`src/app.py`). Before any deployment occurs, the Proof Gate compiles the fix, replays the captured zero-day exploit to confirm neutralization, and runs functional regression tests.
-4. **Zero-Downtime Container Hot-Swap:** Once validated, the daemon builds `autoimmune-live:v2-healed` and hot-swaps the active container on `:9000`, restoring full service immunity.
+4. **Live Container Hot-Swap:** Once validated, the daemon builds `autoimmune-live:v2-healed` and hot-swaps the active container on `:9000`, restoring full service immunity.
 
 ---
 
@@ -62,5 +62,5 @@ Hot-swapping live container on port 9000...
 
 [Post-Swap Normal Traffic] HTTP 200 -> SERVICE_OK:payments-api.internal
 [Post-Swap Exploit Replay] HTTP 200 -> SERVICE_OK:payments-api.internal_$(expr 31337 + 42)
-
+```
 
