@@ -1,4 +1,6 @@
+import json
 import os
+from pathlib import Path
 import re
 import time
 from google import genai
@@ -29,25 +31,81 @@ def _extract_diff(text: str) -> str:
     return cleaned + "\n"
 
 
-def generate_patch(
+def _load_target_metadata(target_dir: Path | str | None) -> dict:
+    if not target_dir:
+        return {}
+    manifest_path = Path(target_dir) / "target.json"
+    if not manifest_path.is_file():
+        return {}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def build_patch_prompt(
     rel_file_path: str,
     source_code: str,
     exploit_trace: str,
     language: str = "c",
     feedback: str = "",
+    cwe_id: str = "",
+    target_name: str = "",
+    target_context: dict | None = None,
 ) -> str:
-    client = genai.Client()
+    ctx = target_context or {}
+    resolved_cwe = cwe_id or ctx.get("cwe_id") or ctx.get("cwe") or ""
+    resolved_name = target_name or ctx.get("name") or ""
+
+    header_lines = [f"Target file: {rel_file_path} (language: {language})"]
+    if resolved_name:
+        header_lines.append(f"Target service: {resolved_name}")
+    if resolved_cwe:
+        header_lines.append(f"Vulnerability class (CWE): {resolved_cwe}")
+    if ctx.get("description"):
+        header_lines.append(f"Context: {ctx['description']}")
 
     prompt = (
-        f"Target file: {rel_file_path} (language: {language})\n\n"
-        f"Current source code:\n```{language}\n{source_code}\n```\n\n"
-        f"Captured exploit/sanitizer trace:\n```\n{exploit_trace}\n```\n"
+        "\n".join(header_lines)
+        + "\n\n"
+        + f"Current source code:\n```{language}\n{source_code}\n```\n\n"
+        + f"Captured exploit/sanitizer trace:\n```\n{exploit_trace}\n```\n"
     )
     if feedback:
         prompt += (
             f"\nPrevious patch attempt failed verification with:\n```\n{feedback}\n```\n"
             "Fix the issue and output a corrected raw unified diff."
         )
+    return prompt
+
+
+def generate_patch(
+    rel_file_path: str,
+    source_code: str,
+    exploit_trace: str,
+    language: str = "c",
+    feedback: str = "",
+    target_dir: Path | str | None = None,
+    cwe_id: str = "",
+    target_name: str = "",
+    target_context: dict | None = None,
+) -> str:
+    client = genai.Client()
+
+    if target_context is None and target_dir is not None:
+        target_context = _load_target_metadata(target_dir)
+
+    prompt = build_patch_prompt(
+        rel_file_path=rel_file_path,
+        source_code=source_code,
+        exploit_trace=exploit_trace,
+        language=language,
+        feedback=feedback,
+        cwe_id=cwe_id,
+        target_name=target_name,
+        target_context=target_context,
+    )
 
     last_err: Exception | None = None
     for attempt in range(4):

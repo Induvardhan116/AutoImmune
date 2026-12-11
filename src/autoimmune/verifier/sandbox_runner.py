@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 HARDENED_FLAGS = [
     "docker", "run", "--rm", "-i",
@@ -25,6 +26,10 @@ class VerificationResult:
 def load_manifest(target_dir: Path) -> dict:
     manifest_path = target_dir / "target.json"
     return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+def get_cwe_id(manifest: dict) -> str:
+    return manifest.get("cwe_id") or manifest.get("cwe") or "UNKNOWN"
 
 
 def build_pov_payload(manifest: dict) -> str:
@@ -68,14 +73,97 @@ def _exploit_triggered(res: subprocess.CompletedProcess, check: dict) -> bool:
     return False
 
 
-def verify_target(target_dir: Path, image_tag: str) -> VerificationResult:
-    manifest = load_manifest(target_dir)
-    ok, build_log = build_image(target_dir, image_tag)
+def _verify_python_script_target(target_dir: Path, manifest: dict) -> VerificationResult:
+    target_dir = target_dir.resolve()
+    source_file = manifest.get("source_file", "src/app.py")
+    src_path = target_dir / source_file
+    if source_file.endswith(".py") and src_path.is_file():
+        comp = subprocess.run(
+            [sys.executable, "-m", "py_compile", str(src_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if comp.returncode != 0:
+            return VerificationResult(
+                compiled=False,
+                pov_fixed=False,
+                tests_passed=False,
+                exploit_output="",
+                error_summary=f"Build failed:\n{(comp.stdout + comp.stderr)[-1500:]}",
+            )
+
+    pov_res = subprocess.run(
+        [sys.executable, str(target_dir / "pov.py")],
+        cwd=target_dir,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if pov_res.returncode == 0:
+        trace = (
+            f"PoV Script: pov.py\n"
+            f"Return Code: {pov_res.returncode}\n"
+            f"STDOUT:\n{pov_res.stdout[-800:]}\n"
+            f"STDERR:\n{pov_res.stderr[-1200:]}"
+        )
+        return VerificationResult(
+            compiled=True,
+            pov_fixed=False,
+            tests_passed=False,
+            exploit_output=trace,
+            error_summary=f"PoV exploit still succeeds:\n{trace[-1200:]}",
+        )
+    if pov_res.returncode != 1:
+        trace = (
+            f"PoV Script errored (rc={pov_res.returncode}):\n"
+            f"STDOUT:\n{pov_res.stdout[-800:]}\n"
+            f"STDERR:\n{pov_res.stderr[-1200:]}"
+        )
+        return VerificationResult(
+            compiled=True,
+            pov_fixed=False,
+            tests_passed=False,
+            exploit_output=trace,
+            error_summary=f"PoV verification errored:\n{trace[-1200:]}",
+        )
+
+    test_res = subprocess.run(
+        [sys.executable, str(target_dir / "test_functional.py")],
+        cwd=target_dir,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if test_res.returncode != 0:
+        return VerificationResult(
+            compiled=True,
+            pov_fixed=True,
+            tests_passed=False,
+            exploit_output="",
+            error_summary=(
+                f"Functional tests failed (rc={test_res.returncode}):\n"
+                f"STDOUT:\n{test_res.stdout[-800:]}\n"
+                f"STDERR:\n{test_res.stderr[-800:]}"
+            ),
+        )
+
+    return VerificationResult(True, True, True, "", "")
+
+
+def verify_target(target_dir: Path, image_tag: str = "") -> VerificationResult:
+    target_dir = Path(target_dir).resolve()
+    manifest = load_manifest(target_dir) if (target_dir / "target.json").is_file() else {}
+    if (target_dir / "pov.py").is_file() and (target_dir / "test_functional.py").is_file():
+        return _verify_python_script_target(target_dir, manifest)
+
+    resolved_tag = image_tag or f"autoimmune-{target_dir.name}:verify"
+    ok, build_log = build_image(target_dir, resolved_tag)
     if not ok:
         return VerificationResult(False, False, False, "", f"Build failed:\n{build_log[-1500:]}")
 
     pov_payload = build_pov_payload(manifest)
-    pov_res = run_input(image_tag, pov_payload)
+    pov_res = run_input(resolved_tag, pov_payload)
     if _exploit_triggered(pov_res, manifest["exploit_check"]):
         trace = (
             f"PoV Input: {pov_payload[:120]!r}\n"
@@ -92,7 +180,7 @@ def verify_target(target_dir: Path, image_tag: str) -> VerificationResult:
         )
 
     for case in manifest["functional_tests"]:
-        res = run_input(image_tag, case["input"])
+        res = run_input(resolved_tag, case["input"])
         expected_rc = case.get("expected_rc", 0)
         expected_out = case["expected_stdout"]
         if res.returncode != expected_rc or expected_out not in res.stdout:

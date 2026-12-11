@@ -1,0 +1,6 @@
+{
+  "cwe_id": "CWE-89",
+  "name": "User Profile SQLite Service",
+  "language": "python",
+  "source_file": "src/app.py"
+}

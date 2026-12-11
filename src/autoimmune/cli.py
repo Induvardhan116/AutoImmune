@@ -9,7 +9,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from autoimmune.healer.llm_client import generate_patch
-from autoimmune.verifier.sandbox_runner import load_manifest, verify_target
+from autoimmune.verifier.sandbox_runner import get_cwe_id, load_manifest, verify_target
 
 console = Console()
 
@@ -47,26 +47,38 @@ def apply_diff_in_temp(target_dir: Path, diff_text: str) -> tuple[bool, Path, st
 def heal_target(target_path: str, max_retries: int = 3, save_patch: bool = True) -> HealOutcome:
     start = time.perf_counter()
     target_dir = Path(target_path).resolve()
-    manifest = load_manifest(target_dir)
-    rel_src = manifest["source_file"]
-    language = manifest.get("language", "c")
+    manifest = load_manifest(target_dir) if (target_dir / "target.json").is_file() else {}
+    target_name = manifest.get("name", target_dir.name)
+    cwe_id = get_cwe_id(manifest)
+    rel_src = manifest.get("source_file", "src/app.py")
+    language = manifest.get("language", "python" if rel_src.endswith(".py") else "c")
     source_code = (target_dir / rel_src).read_text(encoding="utf-8")
 
-    console.print(Panel.fit(f"[bold red]Target: {manifest['name']} ({manifest['cwe']}) — Reproducing PoV[/]"))
+    console.print(Panel.fit(f"[bold red]Target: {target_name} ({cwe_id}) — Reproducing PoV[/]"))
     baseline = verify_target(target_dir, f"autoimmune-{target_dir.name}:vuln")
     if not baseline.compiled:
         console.print(f"[bold red]Baseline build failed:[/]\n{baseline.error_summary}")
-        return HealOutcome(manifest["name"], manifest["cwe"], False, 0, time.perf_counter() - start, "")
+        return HealOutcome(target_name, cwe_id, False, 0, time.perf_counter() - start, "")
     if baseline.pov_fixed:
         console.print("[yellow]Target did not trigger exploit on PoV. Check target setup.[/]")
-        return HealOutcome(manifest["name"], manifest["cwe"], False, 0, time.perf_counter() - start, "")
+        return HealOutcome(target_name, cwe_id, False, 0, time.perf_counter() - start, "")
 
-    console.print(f"[red]Exploit confirmed ({manifest['cwe']})! Trace captured.[/]")
+    console.print(f"[red]Exploit confirmed ({cwe_id})! Trace captured.[/]")
     feedback = ""
 
     for attempt in range(1, max_retries + 1):
         console.print(f"[bold cyan]Attempt {attempt}/{max_retries}: Synthesizing minimal patch...[/]")
-        diff_text = generate_patch(rel_src, source_code, baseline.exploit_output, language, feedback)
+        diff_text = generate_patch(
+            rel_src,
+            source_code,
+            baseline.exploit_output,
+            language,
+            feedback,
+            target_dir=target_dir,
+            cwe_id=cwe_id,
+            target_name=target_name,
+            target_context=manifest,
+        )
 
         applied, work_dir, apply_err = apply_diff_in_temp(target_dir, diff_text)
         if not applied:
@@ -90,14 +102,14 @@ def heal_target(target_path: str, max_retries: int = 3, save_patch: bool = True)
                     border_style="green",
                 )
             )
-            return HealOutcome(manifest["name"], manifest["cwe"], True, attempt, elapsed, diff_text)
+            return HealOutcome(target_name, cwe_id, True, attempt, elapsed, diff_text)
 
         console.print(f"[yellow]Proof Gate rejected candidate patch:[/] {result.error_summary[:240]}")
         feedback = result.error_summary
 
     elapsed = time.perf_counter() - start
     console.print("[bold red]Failed to synthesize a verified patch within retry budget.[/]")
-    return HealOutcome(manifest["name"], manifest["cwe"], False, max_retries, elapsed, "")
+    return HealOutcome(target_name, cwe_id, False, max_retries, elapsed, "")
 
 
 if __name__ == "__main__":

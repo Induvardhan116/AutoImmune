@@ -1,19 +1,6 @@
 {
-  "name": "Python Path Traversal",
-  "cwe": "CWE-22",
+  "cwe_id": "CWE-22",
+  "name": "Document Retrieval Service",
   "language": "python",
-  "source_file": "src/doc_server.py",
-  "pov": {
-    "payload": "../secret_vault.txt"
-  },
-  "exploit_check": {
-    "fail_on_crash_signal": false,
-    "fail_on_nonzero_rc": false,
-    "stderr_substrings": [],
-    "stdout_substrings": ["TOP_SECRET_FLAG_9941"]
-  },
-  "functional_tests": [
-    {"input": "readme.txt", "expected_stdout": "PUBLIC_DOC: Welcome to AutoImmune", "expected_rc": 0},
-    {"input": "status.txt", "expected_stdout": "PUBLIC_DOC: All systems nominal", "expected_rc": 0}
-  ]
+  "source_file": "src/app.py"
 }
