@@ -16,6 +16,7 @@ from rich.panel import Panel
 
 from autoimmune.cli import _find_git_root, apply_diff_in_temp, heal_target
 from autoimmune.gitops.pr_manager import publish_verified_patch
+from autoimmune.runtime.tetragon_stream import TetragonLogWatcher
 from autoimmune.runtime.tetragon_watcher import TetragonEventWatcher
 from autoimmune.verifier.sandbox_runner import build_image, get_cwe_id
 
@@ -24,6 +25,8 @@ TARGET_DIR = Path("targets/live_web_service").resolve()
 CONTAINER_NAME = "autoimmune-live-svc"
 FLIGHT_RECORDER: deque[dict] = deque(maxlen=50)
 HEAL_LOCK = threading.Lock()
+_EVENT_DEDUP_LOCK = threading.Lock()
+_SEEN_TETRAGON_EVENTS: set[tuple[str, str, str]] = set()
 IS_HEALED = False
 CREATE_PR = False
 
@@ -125,13 +128,29 @@ def trigger_autonomous_hotswap(
 
 
 def _on_tetragon_event(event: dict) -> None:
-    if not FLIGHT_RECORDER:
+    if IS_HEALED:
         return
-    latest = FLIGHT_RECORDER[-1]
-    label = f"{event['policy_name']} -> {event['action']} ({event['binary']})"
+    args_val = str(event.get("args") or event.get("arguments") or "")
+    dedup_key = (
+        str(event.get("policy_name", "")),
+        str(event.get("binary", "")),
+        args_val,
+    )
+    with _EVENT_DEDUP_LOCK:
+        if dedup_key in _SEEN_TETRAGON_EVENTS:
+            return
+        _SEEN_TETRAGON_EVENTS.add(dedup_key)
+
+    if FLIGHT_RECORDER:
+        captured_payload = FLIGHT_RECORDER[-1]["host"]
+    else:
+        captured_payload = args_val or str(event.get("binary", "unknown"))
+
+    cwe_tag = f" [{event['inferred_cwe']}]" if event.get("inferred_cwe") else ""
+    label = f"{event.get('policy_name', 'tetragon')}{cwe_tag} -> {event.get('action', 'SIGKILL')} ({event.get('binary', 'unknown')})"
     threading.Thread(
         target=trigger_autonomous_hotswap,
-        args=(latest["host"], label),
+        args=(captured_payload, label),
         daemon=True,
     ).start()
 
@@ -193,8 +212,10 @@ def run_demo(create_pr: bool = False) -> None:
     global CREATE_PR
     CREATE_PR = create_pr
     console.rule("[bold cyan]Phase 2: Live Runtime Defense & Container Hot-Swap Demo[/]")
+    log_watcher = TetragonLogWatcher(_on_tetragon_event)
+    log_live = log_watcher.start_background()
     watcher = TetragonEventWatcher(_on_tetragon_event)
-    ebpf_live = watcher.start_background()
+    ebpf_live = log_live or watcher.start_background()
     mode = "Live Cilium Tetragon eBPF Kernel Stream" if ebpf_live else "Userspace Flight-Recorder Reflex Mode"
     console.print(f"[cyan]Telemetry Mode:[/] {mode}")
 
@@ -234,6 +255,8 @@ def run_demo(create_pr: bool = False) -> None:
         with urlopen(exploit_url) as r:
             console.print(f"[bold green][Post-Swap Exploit Replay][/] HTTP {r.status} -> {r.read().decode()}")
     finally:
+        log_watcher.stop()
+        watcher._stop.set()
         proxy.shutdown()
         subprocess.run(["docker", "rm", "-f", CONTAINER_NAME], capture_output=True)
 

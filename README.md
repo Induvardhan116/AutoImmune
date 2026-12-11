@@ -64,3 +64,28 @@ Hot-swapping live container on port 9000...
 [Post-Swap Exploit Replay] HTTP 200 -> SERVICE_OK:payments-api.internal_$(expr 31337 + 42)
 ```
 
+---
+
+## Phase 3: Multi-CWE Expansion, Automated GitOps & Direct eBPF Streaming
+
+1. **Multi-CWE Support (`targets/`, `src/autoimmune/healer/`, `src/autoimmune/verifier/`):**
+   - Expanded autonomous PoV reproduction and Deterministic Proof Gate verification beyond **CWE-78** (OS Command Injection) to **CWE-89** (`targets/py_sql_injection/`, SQLite SQL injection) and **CWE-22** (`targets/py_path_traversal/`, HTTP document path traversal).
+   - `heal_target()` and `generate_patch()` dynamically read `target.json` metadata (`cwe_id`/`cwe`, target service name, source file) into Gemini synthesis prompts while supporting both Docker sandboxes and script-verified (`pov.py` + `test_functional.py`) targets.
+
+2. **Automated GitOps PR Pipeline (`src/autoimmune/gitops/pr_manager.py`):**
+   - Passing `--create-pr` to `python -m autoimmune.cli` or `python -m autoimmune.runtime.daemon --demo` invokes `publish_verified_patch()` immediately after the Deterministic Proof Gate succeeds.
+   - Creates branch `autoimmune/fix-<cwe_lower>-<utc_timestamp>`, commits with `fix(security): remediate <CWE_ID> in <target_name>`, pushes to `origin`, opens a Pull Request via `gh pr create` with PoV trace and verified diff (with `--dry-run` and graceful fallback when `gh` is unavailable), and restores the original branch.
+
+3. **Direct Cilium Tetragon eBPF Event Streaming (`src/autoimmune/runtime/tetragon_stream.py`):**
+   - `TetragonLogWatcher` tails `/var/run/tetragon/tetragon.log` (overridable via `TETRAGON_LOG_PATH`) and `parse_tetragon_event()` parses `process_kprobe` / `process_exec` JSON entries for `SIGKILL` and policy matches (`autoimmune-block-rogue-execve` -> `CWE-78`, `autoimmune-block-secret-vault` -> `CWE-22`).
+   - Integrated with deduplication into `src/autoimmune/runtime/daemon.py`, falling back cleanly to the Flight-Recorder HTTP proxy when the kernel log path is absent.
+
+### Roadmap
+
+| Phase | Scope | Status |
+| :--- | :--- | :---: |
+| Phase 1 | Autonomous Patch Synthesis & Deterministic Proof Gate (`BENCHMARK.md`) | Completed |
+| Phase 2 | Live Runtime Defense (Cilium Tetragon eBPF, Flight-Recorder Proxy & Hot-Swap) | Completed |
+| Phase 3 | Multi-CWE Expansion (CWE-78/89/22), Automated GitOps PRs & Direct eBPF Log Streaming | Completed |
+
+
