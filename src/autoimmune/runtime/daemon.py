@@ -1,6 +1,7 @@
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,9 +14,10 @@ from urllib.request import urlopen
 from rich.console import Console
 from rich.panel import Panel
 
-from autoimmune.cli import apply_diff_in_temp, heal_target
+from autoimmune.cli import _find_git_root, apply_diff_in_temp, heal_target
+from autoimmune.gitops.pr_manager import publish_verified_patch
 from autoimmune.runtime.tetragon_watcher import TetragonEventWatcher
-from autoimmune.verifier.sandbox_runner import build_image
+from autoimmune.verifier.sandbox_runner import build_image, get_cwe_id
 
 console = Console()
 TARGET_DIR = Path("targets/live_web_service").resolve()
@@ -23,6 +25,7 @@ CONTAINER_NAME = "autoimmune-live-svc"
 FLIGHT_RECORDER: deque[dict] = deque(maxlen=50)
 HEAL_LOCK = threading.Lock()
 IS_HEALED = False
+CREATE_PR = False
 
 
 def deploy_container(image_tag: str) -> None:
@@ -47,7 +50,11 @@ def deploy_container(image_tag: str) -> None:
     raise RuntimeError("Live microservice container failed health check on port 9000")
 
 
-def trigger_autonomous_hotswap(captured_host: str, source_label: str = "SIGKILL on sys_execve") -> None:
+def trigger_autonomous_hotswap(
+    captured_host: str,
+    source_label: str = "SIGKILL on sys_execve",
+    create_pr: bool = False,
+) -> None:
     global IS_HEALED
     if not HEAL_LOCK.acquire(blocking=False) or IS_HEALED:
         return
@@ -69,6 +76,26 @@ def trigger_autonomous_hotswap(captured_host: str, source_label: str = "SIGKILL 
         if not outcome.healed:
             console.print("[bold red]Autonomous heal failed; keeping kernel reflex block active.[/]")
             return
+
+        if create_pr or CREATE_PR:
+            repo_root = _find_git_root(TARGET_DIR)
+            rel_subpath = os.path.relpath(TARGET_DIR, repo_root)
+            target_subpath = None if rel_subpath in (".", "") else rel_subpath
+            pr_result = publish_verified_patch(
+                str(repo_root),
+                get_cwe_id(manifest),
+                manifest.get("name", TARGET_DIR.name),
+                outcome.diff_text,
+                f"Runtime exploit captured: {captured_host} ({source_label})",
+                target_subpath=target_subpath,
+            )
+            if pr_result.get("pr_url"):
+                console.print(f"[bold green]GitOps PR opened:[/] {pr_result['pr_url']}")
+            else:
+                console.print(
+                    f"[yellow]GitOps PR status ({pr_result.get('status')}):[/] "
+                    f"branch={pr_result.get('branch')}"
+                )
 
         applied, work_dir, err = apply_diff_in_temp(TARGET_DIR, outcome.diff_text)
         if not applied:
@@ -162,7 +189,9 @@ class FlightRecorderProxy(BaseHTTPRequestHandler):
         return
 
 
-def run_demo() -> None:
+def run_demo(create_pr: bool = False) -> None:
+    global CREATE_PR
+    CREATE_PR = create_pr
     console.rule("[bold cyan]Phase 2: Live Runtime Defense & Container Hot-Swap Demo[/]")
     watcher = TetragonEventWatcher(_on_tetragon_event)
     ebpf_live = watcher.start_background()
@@ -211,4 +240,4 @@ def run_demo() -> None:
 
 if __name__ == "__main__":
     if "--demo" in sys.argv:
-        run_demo()
+        run_demo(create_pr="--create-pr" in sys.argv)
